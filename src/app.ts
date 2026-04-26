@@ -8,6 +8,9 @@ import SETTINGS from './config/settings';
 import dataSource from './config/data-source';
 import { useSwagger } from './swagger';
 import AuthController from './controllers/auth.controller';
+import RecipeController from './controllers/recipe.controller';
+import CommentController from './controllers/comment.controller';
+
 
 class App {
     public port: number;
@@ -42,7 +45,7 @@ class App {
         const options = {
             routePrefix: SETTINGS.APP_API_PREFIX,
             // controllers: [__dirname + this.controllersPath],
-            controllers: [AuthController],
+            controllers: [AuthController, RecipeController, CommentController],
             validation: true,
             classTransformer: true,
             defaultErrorHandler: true,

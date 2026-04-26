@@ -11,10 +11,10 @@ class Settings {
 
     // db connection settings
     DB_HOST = env.DB_HOST || 'localhost';
-    DB_PORT = parseInt(env.DB_PORT) || 15432;
-    DB_NAME = env.DB_NAME || 'maindb';
-    DB_USER = env.DB_USER || 'maindb';
-    DB_PASSWORD = env.DB_PASSWORD || 'maindb';
+    DB_PORT = parseInt(env.DB_PORT) || 5432;
+    DB_NAME = env.DB_NAME || 'recipe_api_lab1';
+    DB_USER = env.DB_USER || 'postgres';
+    DB_PASSWORD = env.DB_PASSWORD || 'admin';
     DB_ENTITIES = env.DB_ENTITIES || 'dist/models/*.entity.js';
     DB_SUBSCRIBERS = env.DB_SUBSCRIBERS || 'dist/models/*.subscriber.js';
 
