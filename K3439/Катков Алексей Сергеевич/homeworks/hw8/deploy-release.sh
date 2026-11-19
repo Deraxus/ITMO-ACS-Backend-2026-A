@@ -49,7 +49,7 @@ rollout() {
   fi
 }
 
-url=http://127.0.0.1:18080
+url=${RECIPES_VM_URL:-http://127.0.0.1:80}
 if [[ "$mode" == k8s ]]; then
   url=http://127.0.0.1:18081
   if [[ "$current" == local ]]; then

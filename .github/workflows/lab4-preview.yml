@@ -1,0 +1,76 @@
+name: Recipes external nginx check
+
+on:
+  push:
+    branches: [katkov-deploy]
+    paths:
+      - .github/workflows/lab4-preview.yml
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: github.repository == 'Deraxus/ITMO-ACS-Backend-2026-A'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      LAB: K3439/Катков Алексей Сергеевич/labs/lab4
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Deploy a disposable Ubuntu stand
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y nginx
+          bash "$LAB/app/init-env.sh"
+          docker compose --project-directory "$LAB/app" up --build --wait --wait-timeout 210
+          sudo install -m 0644 "$LAB/nginx/recipes.conf" /etc/nginx/sites-available/recipes
+          sudo ln -sfn /etc/nginx/sites-available/recipes /etc/nginx/sites-enabled/recipes
+          sudo unlink /etc/nginx/sites-enabled/default
+          sudo tee /etc/nginx/conf.d/recipes-preview.conf >/dev/null <<'NGINX'
+          server {
+            listen 127.0.0.1:18084;
+            location = /ready {
+              limit_except GET { deny all; }
+              proxy_pass http://127.0.0.1:80;
+            }
+            location = /api/recipes/ {
+              limit_except GET { deny all; }
+              proxy_pass http://127.0.0.1:80;
+            }
+            location / { return 404; }
+          }
+          NGINX
+          sudo nginx -t
+          sudo systemctl restart nginx
+          curl -fsS http://127.0.0.1:18084/ready
+      - name: Check HTTPS from outside the stand
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o "$RUNNER_TEMP/cloudflared"
+          chmod 0755 "$RUNNER_TEMP/cloudflared"
+          "$RUNNER_TEMP/cloudflared" tunnel --no-autoupdate --edge-ip-version 4 --url http://127.0.0.1:18084 > "$RUNNER_TEMP/tunnel.log" 2>&1 &
+          tunnel_pid=$!
+          trap 'kill "$tunnel_pid" 2>/dev/null || true; cat "$RUNNER_TEMP/tunnel.log"' EXIT
+          url=
+          for attempt in $(seq 1 24); do
+            url=$(grep -m 1 -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$RUNNER_TEMP/tunnel.log" || true)
+            if [[ "$url" == https://*.trycloudflare.com ]]; then break; fi
+            sleep 3
+          done
+          [[ "$url" == https://*.trycloudflare.com ]]
+          host=$(sed 's|https://||' <<< "$url")
+          for attempt in $(seq 1 36); do
+            ip=$(curl -fsS --max-time 5 "https://cloudflare-dns.com/dns-query?name=$host&type=A" -H 'accept: application/dns-json' \
+              | jq -r '.Answer[]? | select(.type==1) | .data' | head -n 1) || true
+            if [[ -n "$ip" ]] && curl -fsS --resolve "$host:443:$ip" --max-time 8 "$url/ready" | jq -e '.status=="ok"'; then
+              curl -fsS --resolve "$host:443:$ip" "$url/api/recipes/" | jq -e 'type=="array"'
+              printf 'Verified external HTTPS route: %s\n' "$url"
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
