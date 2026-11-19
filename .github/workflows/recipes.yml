@@ -35,19 +35,6 @@ jobs:
           docker compose --project-directory "$LABS/lab4/app" up --build --wait --wait-timeout 180
           node "$LABS/lab4/app/smoke.mjs"
 
-      - name: Start k3s and verify the same images
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash "$LABS/lab7/install-k3d.sh" "$RUNNER_TEMP/bin"
-          export PATH="$RUNNER_TEMP/bin:$PATH"
-          k3d cluster create recipes-s2 --api-port 127.0.0.1:16443 \
-            -p '127.0.0.1:18081:80@loadbalancer' --wait --timeout 180s
-          k3d image import -c recipes-s2 recipes/{api-gateway,auth-service,recipe-service,social-service}:"$IMAGE_TAG"
-          bash "$LABS/lab7/deploy.sh" recipes "$IMAGE_TAG"
-          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:18081/ready
-          node "$LABS/lab4/app/smoke.mjs" http://127.0.0.1:18081
-
       - name: Package release for the lab stand
         shell: bash
         run: |
@@ -87,4 +74,59 @@ jobs:
         shell: bash
         run: |
           docker compose --project-directory "$LABS/lab4/app" ps || true
-          kubectl -n recipes get pods,svc,ingress || true
+  deploy:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [vm, k8s]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v6
+        with:
+          name: recipes-images
+          path: release
+
+      - name: Load the verified release
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum --check SHA256SUMS)
+          gzip -dc release/recipes.tar.gz | docker load
+          bash "$LABS/lab4/app/init-env.sh"
+
+      - name: Deploy Compose behind nginx on Ubuntu
+        if: matrix.target == 'vm'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y nginx
+          docker compose --project-directory "$LABS/lab4/app" up --no-build --wait --wait-timeout 180
+          sudo install -m 0644 "$LABS/lab4/nginx/recipes.conf" /etc/nginx/sites-available/recipes
+          sudo ln -sfn /etc/nginx/sites-available/recipes /etc/nginx/sites-enabled/recipes
+          sudo unlink /etc/nginx/sites-enabled/default
+          sudo nginx -t
+          sudo systemctl restart nginx
+          node "$LABS/lab4/app/smoke.mjs" http://127.0.0.1
+
+      - name: Deploy release on cloud Kubernetes
+        if: matrix.target == 'k8s'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash "$LABS/lab7/install-k3d.sh" "$RUNNER_TEMP/bin"
+          export PATH="$RUNNER_TEMP/bin:$PATH"
+          k3d cluster create recipes-s2 --api-port 127.0.0.1:16443 \
+            -p '127.0.0.1:18081:80@loadbalancer' --wait --timeout 180s
+          k3d image import -c recipes-s2 recipes/{api-gateway,auth-service,recipe-service,social-service}:"$IMAGE_TAG"
+          bash "$LABS/lab7/deploy.sh" recipes "$IMAGE_TAG"
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:18081/ready
+          node "$LABS/lab4/app/smoke.mjs" http://127.0.0.1:18081

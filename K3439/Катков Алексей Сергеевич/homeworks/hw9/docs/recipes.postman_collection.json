@@ -203,7 +203,7 @@
               "pm.test('Response contract', () => {",
               "  const payload = pm.response.json();",
               "  pm.expect(String(payload.id)).to.eql(String(pm.collectionVariables.get('userId')));",
-              "  pm.expect(data).not.to.have.property('password');",
+            "  pm.expect(payload).not.to.have.property('password');",
               "});"
             ]
           }
