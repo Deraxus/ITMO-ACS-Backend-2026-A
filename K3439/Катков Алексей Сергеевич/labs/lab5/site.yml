@@ -9,6 +9,7 @@
     recipes_http_port: 80
     recipes_gateway_port: 18000
     recipes_docker_preinstalled: false
+    recipes_checkout_existing: false
     recipes_disable_default_site: true
   tasks:
     - name: Install system packages
@@ -68,6 +69,7 @@
         version: "{{ recipes_version }}"
         dest: "{{ recipes_checkout }}"
         single_branch: true
+      when: not recipes_checkout_existing | bool
 
     - name: Generate the application environment on first deployment
       ansible.builtin.command:

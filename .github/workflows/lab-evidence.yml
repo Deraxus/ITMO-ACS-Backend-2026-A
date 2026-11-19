@@ -1,0 +1,229 @@
+name: Recipes lab evidence
+
+on:
+  push:
+    branches: [katkov-deploy]
+    paths:
+      - .github/workflows/lab-evidence.yml
+
+permissions:
+  contents: read
+
+jobs:
+  vm:
+    if: github.repository == 'Deraxus/ITMO-ACS-Backend-2026-A'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      LABS: K3439/Катков Алексей Сергеевич/labs
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Deploy on Ubuntu with nginx
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          sudo apt-get update -qq
+          sudo apt-get install -y nginx openssl
+          bash "$LABS/lab4/app/init-env.sh"
+          docker compose --project-directory "$LABS/lab4/app" up --build --wait --wait-timeout 210
+          sudo install -m 0644 "$LABS/lab4/nginx/recipes.conf" /etc/nginx/sites-available/recipes
+          sudo ln -sfn /etc/nginx/sites-available/recipes /etc/nginx/sites-enabled/recipes
+          sudo unlink /etc/nginx/sites-enabled/default
+          sudo nginx -t
+          sudo systemctl restart nginx
+          {
+            lsb_release -ds
+            docker compose version
+            docker compose --project-directory "$LABS/lab4/app" ps
+            curl -fsS http://127.0.0.1/ready
+            echo
+            node "$LABS/lab4/app/smoke.mjs" http://127.0.0.1
+          } | tee evidence/vm.txt
+      - name: Verify the external HTTPS route
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o "$RUNNER_TEMP/cloudflared"
+          chmod 0755 "$RUNNER_TEMP/cloudflared"
+          sudo tee /etc/nginx/conf.d/recipes-preview.conf >/dev/null <<'NGINX'
+          server {
+            listen 127.0.0.1:18084;
+            location = /ready {
+              limit_except GET { deny all; }
+              proxy_pass http://127.0.0.1:80;
+            }
+            location = /api/recipes/ {
+              limit_except GET { deny all; }
+              proxy_pass http://127.0.0.1:80;
+            }
+            location / { return 404; }
+          }
+          NGINX
+          sudo nginx -t
+          sudo systemctl reload nginx
+          "$RUNNER_TEMP/cloudflared" tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:18084 > "$RUNNER_TEMP/tunnel.log" 2>&1 &
+          tunnel_pid=$!
+          trap 'kill "$tunnel_pid" 2>/dev/null || true' EXIT
+          url=
+          for attempt in $(seq 1 45); do
+            url=$(grep -m 1 -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$RUNNER_TEMP/tunnel.log" || true)
+            if [[ "$url" == https://*.trycloudflare.com ]]; then break; fi
+            sleep 2
+          done
+          {
+            printf 'Temporary HTTPS endpoint %s\n' "$url"
+            curl -fsS --max-time 15 --retry 8 --retry-all-errors --retry-delay 3 "$url/ready" | jq -e '.status == "ok"'
+            curl -fsS --max-time 15 "$url/api/recipes/" | jq -e 'type == "array"'
+          } | tee evidence/external.txt
+      - name: Verify Ansible and idempotence
+        if: success() || failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          pipx install ansible-core
+          cd "$LABS/lab5"
+          ansible-galaxy collection install -r requirements.yml
+          ansible-playbook site.yml --syntax-check
+          for run in first second; do
+            ANSIBLE_NOCOLOR=true ansible-playbook site.yml \
+              -e recipes_checkout_existing=true -e "recipes_checkout=$GITHUB_WORKSPACE" \
+              -e recipes_http_port=18082 | tee "$GITHUB_WORKSPACE/evidence/ansible-$run.txt"
+          done
+          grep -E 'changed=0 .*failed=0' "$GITHUB_WORKSPACE/evidence/ansible-second.txt"
+      - name: Exercise monitoring and check the status transition
+        if: success() || failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$LABS/lab6"
+          umask 077
+          printf 'GRAFANA_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env
+          docker compose up -d
+          docker compose ps
+          curl -fsS --retry 20 --retry-all-errors --retry-delay 2 \
+            http://127.0.0.1:13000/api/health | tee "$GITHUB_WORKSPACE/evidence/grafana.json"
+          query() {
+            docker compose exec -T prometheus wget -qO- "http://127.0.0.1:9090/api/v1/query?query=$1"
+          }
+          wait_values() {
+            for attempt in $(seq 1 24); do
+              if query "$1" | jq -e "$2" > /dev/null; then return 0; fi
+              sleep 5
+            done
+            query "$1"
+            return 1
+          }
+          {
+            for metric in node_memory_MemTotal_bytes node_cpu_seconds_total node_filesystem_size_bytes node_network_receive_bytes_total; do
+              wait_values "$metric" '.data.result | length > 0'
+              echo "$metric present"
+            done
+            wait_values probe_success '[.data.result[] | select(.value[1] == "1")] | length == 4'
+            query probe_success
+            docker compose --project-directory ../lab4/app stop social-service
+            trap 'docker compose --project-directory ../lab4/app start social-service >/dev/null || true' EXIT
+            wait_values probe_success '[.data.result[] | select(.metric.service == "social-service" and .value[1] == "0")] | length == 1'
+            query probe_success
+            docker compose --project-directory ../lab4/app start social-service
+            wait_values probe_success '[.data.result[] | select(.value[1] == "1")] | length == 4'
+            query probe_success
+            docker compose exec -T prometheus wget -qO- 'http://loki:3100/loki/api/v1/label/container/values' \
+              | jq -e '.data | select(any(contains("recipe-service")))'
+          } | tee "$GITHUB_WORKSPACE/evidence/monitoring.txt"
+      - name: Save VM evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: vm-evidence
+          path: evidence/
+          retention-days: 3
+
+  cloud-load:
+    if: github.repository == 'Deraxus/ITMO-ACS-Backend-2026-A'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      ROOT: K3439/Катков Алексей Сергеевич
+      BASE_URL: http://127.0.0.1:18081
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Deploy Kubernetes on the cloud VM
+        shell: bash
+        run: |
+          set -euo pipefail
+          labs="$ROOT/labs"
+          mkdir -p evidence
+          bash "$labs/lab7/install-k3d.sh" "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/bin:$PATH"
+          bash "$labs/lab4/app/init-env.sh"
+          docker compose --project-directory "$labs/lab4/app" build
+          k3d cluster create recipes-s2 --api-port 127.0.0.1:16443 \
+            -p '127.0.0.1:18081:80@loadbalancer' --wait --timeout 180s
+          k3d image import -c recipes-s2 recipes/{api-gateway,auth-service,recipe-service,social-service}:local
+          bash "$labs/lab7/deploy.sh"
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 "$BASE_URL/ready"
+          {
+            kubectl -n recipes get pod,svc,ingress,pvc
+            node "$labs/lab4/app/smoke.mjs" "$BASE_URL"
+          } | tee evidence/kubernetes.txt
+          kubectl apply -f "$labs/lab8/hpa.yaml"
+          bash "$labs/lab8/monitoring/setup.sh"
+      - name: Compare original and tuned requests and limits
+        shell: bash
+        run: |
+          set -euo pipefail
+          k6_version=2.4.0
+          k6_pkg="k6-v$k6_version-linux-amd64.tar.gz"
+          url="https://github.com/grafana/k6/releases/download/v$k6_version"
+          (
+            cd "$RUNNER_TEMP"
+            curl -fsSL --retry 3 "$url/$k6_pkg" -o "$k6_pkg"
+            curl -fsSL --retry 3 "$url/k6-v$k6_version-checksums.txt" -o k6-checksums.txt
+            grep " $k6_pkg$" k6-checksums.txt | sha256sum --check --status -
+            tar xf "$k6_pkg"
+          )
+          k6="$RUNNER_TEMP/k6-v$k6_version-linux-amd64/k6"
+          scenario="$ROOT/homeworks/hw10/load.js"
+          "$k6" run --quiet -e PROFILE=baseline -e BASE_URL="$BASE_URL" \
+            -e SUMMARY_PATH=evidence/baseline.json "$scenario" | tee evidence/baseline.txt
+          sort_metrics() {
+            local tag="$1"
+            {
+              while :; do
+                date -u +%FT%TZ
+                kubectl -n recipes get hpa --no-headers || true
+                kubectl -n recipes top pod --containers --no-headers || true
+                sleep 12
+              done
+            } > "evidence/hpa-$tag.txt" &
+            local sampler=$!
+            set +e
+            "$k6" run --quiet -e PROFILE=autoscale -e BASE_URL="$BASE_URL" \
+              -e SUMMARY_PATH="evidence/$tag.json" "$scenario" | tee "evidence/$tag.txt"
+            local result=${PIPESTATUS[0]}
+            set -e
+            kill "$sampler" 2>/dev/null || true
+            wait "$sampler" 2>/dev/null || true
+            return "$result"
+          }
+          sort_metrics initial
+          bash "$ROOT/labs/lab8/resources.sh"
+          sleep 100
+          sort_metrics tuned
+          kubectl -n recipes describe hpa > evidence/hpa-events.txt
+          kubectl -n recipes-observability get pods > evidence/monitoring-kubernetes.txt
+          kubectl -n recipes-observability exec deploy/prometheus -- \
+            wget -qO- http://127.0.0.1:9090/api/v1/targets > evidence/prometheus-targets.json
+      - name: Save Kubernetes evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cloud-evidence
+          path: evidence/
+          retention-days: 3

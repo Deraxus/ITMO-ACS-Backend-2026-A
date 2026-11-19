@@ -9,7 +9,7 @@ services:
       - --path.rootfs=/host
       - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($|/)
     volumes:
-      - /:/host:ro,rslave
+      - /:/host:ro
     restart: unless-stopped
 
   blackbox:
@@ -22,7 +22,7 @@ services:
   prometheus:
     image: prom/prometheus:v3.8.0
     extra_hosts:
-      - host.docker.internal:host-gateway
+      - node-metrics-host:${NODE_EXPORTER_GATEWAY:-host-gateway}
     networks:
       - default
       - recipes
@@ -44,6 +44,8 @@ services:
 
   alloy:
     image: grafana/alloy:v1.11.3
+    environment:
+      APP_PROJECT_FILTER: ${APP_PROJECT_FILTER:-.*}
     command: ["run", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -64,7 +66,7 @@ services:
       GF_SMTP_HOST: ${GF_SMTP_HOST:-}
       GF_SMTP_USER: ${GF_SMTP_USER:-}
       GF_SMTP_PASSWORD: ${GF_SMTP_PASSWORD:-}
-      GF_SMTP_FROM_ADDRESS: ${GF_SMTP_FROM_ADDRESS:-grafana@localhost}
+      GF_SMTP_FROM_ADDRESS: ${GF_SMTP_FROM_ADDRESS:-grafana@example.invalid}
     volumes:
       - ./provisioning:/etc/grafana/provisioning:ro
       - ./dashboards:/var/lib/grafana/dashboards:ro

@@ -9,4 +9,6 @@ docker compose ps
 
 Grafana доступна через SSH-туннель или приватный проброс порта 13000. Вход - `admin` и пароль из `.env`. Дашборд расположен в папке Recipes. Показатели Node Exporter относятся к Linux-хосту Docker. Порт 9100 не требуется открывать во внешнем firewall.
 
+Если Docker Desktop не маршрутизирует `host-gateway` к Linux-ВМ, укажите в `.env` параметр `NODE_EXPORTER_GATEWAY` с адресом шлюза сети мониторинга из `docker network inspect recipes-observability_default` и повторите `docker compose up -d`.
+
 Проверка доступности выполняется для четырёх HTTP-сервисов по `/ready`. Поле `container` позволяет выбрать контейнер в Loki. Чтобы проверить недоступность, остановите один сервис на учебном стенде и дождитесь `DOWN`; затем запустите его и проверьте восстановление.
