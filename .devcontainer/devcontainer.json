@@ -1,0 +1,19 @@
+{
+  "name": "Recipe API labs",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    "ghcr.io/devcontainers/features/kubectl-helm-minikube:1": {
+      "version": "latest",
+      "helm": "none",
+      "minikube": "none"
+    }
+  },
+  "forwardPorts": [18080, 18081, 13000],
+  "portsAttributes": {
+    "18080": { "label": "Recipe API - nginx", "onAutoForward": "silent" },
+    "18081": { "label": "Recipe API - Kubernetes", "onAutoForward": "silent" },
+    "13000": { "label": "Grafana", "onAutoForward": "silent" }
+  }
+}
